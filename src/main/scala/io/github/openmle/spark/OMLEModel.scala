@@ -1,12 +1,13 @@
 package io.github.openmle.spark
 
-import io.github.openmle.runtime.{DataType, Model}
+import io.github.openmle.runtime.{DataType, Model, Output, OutputRole, Tensor}
 import org.apache.spark.ml.Transformer
 import org.apache.spark.ml.linalg.{SQLDataTypes, Vector, Vectors}
 import org.apache.spark.ml.param._
 import org.apache.spark.ml.util.Identifiable
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.{DataFrame, Dataset, Row}
+import org.slf4j.LoggerFactory
 
 /**
  * OMLEModel — wraps an OMLE protobuf model as a Spark ML [[Transformer]].
@@ -18,13 +19,29 @@ import org.apache.spark.sql.{DataFrame, Dataset, Row}
  *    (standard Spark ML convention for pre-assembled feature vectors).
  *  - Multiple inputs, or a single rank-1 (scalar) input: reads each input by
  *    its spec name directly from the DataFrame.  Individual columns may be
- *    scalar numerics (`DoubleType`, `LongType`, etc.) or assembled
- *    `Vector` columns.
+ *    scalar numerics (`DoubleType`, `LongType`, etc.), assembled `Vector`
+ *    columns, strings, or -- for a STRING input of shape `[-1, -1]`, one row's
+ *    tokens or basket items -- `ArrayType(StringType)`.
  *
- * Output columns depend on the model's per-row output count:
- *  - `outputCols == 1` → *predictionCol* (`DoubleType`)
- *  - `outputCols  > 1` → *probabilityCol* (`VectorType`) +
- *                        *predictionCol* (`DoubleType`, argmax index)
+ * Numbers go in as float64 (Spark's own width; they used to be rounded to
+ * float32 first), and a null number as NaN, OMLE's missing value (it used to
+ * be 0). A null string or array is empty.
+ *
+ * Output columns follow the model's declared outputs, chosen by role
+ * (falling back to the names `y_pred` / `y_prob`):
+ *  - a prediction output one column wide → *predictionCol* (`DoubleType`)
+ *  - a prediction output several columns wide (multi-target regression,
+ *    multi-label classification) → *predictionCol* (`VectorType`)
+ *  - a string label, declared `[-1]` (as IndexToString gives) → *predictionCol*
+ *    (`StringType`)
+ *  - a list of strings, declared `[-1, K]` (the items an association-rules
+ *    model recommends, padded with ""; a list even when K is 1) →
+ *    *predictionCol* (`ArrayType(StringType)`, the padding dropped, as Spark's
+ *    FPGrowth gives)
+ *  - a probability output → *probabilityCol* (`VectorType`); without a
+ *    prediction output, *predictionCol* is its argmax index
+ *  - neither (older models): one column → *predictionCol*; several →
+ *    *probabilityCol* plus the argmax as *predictionCol*
  *
  * Example — pre-assembled vector (single featuresCol):
  * {{{
@@ -90,60 +107,94 @@ class OMLEModel(override val uid: String) extends Transformer {
   def getPredictionCol:  String = $(predictionCol)
   def getProbabilityCol: String = $(probabilityCol)
 
+  // ── Load warnings ────────────────────────────────────────────────────────────
+
+  /**
+   * The runtime's advisories on loading this model, usually none: chiefly a
+   * model declaring an OMLE format version this runtime does not read
+   * (`OMLEModel.formatVersion`) with no verification cases to show it still
+   * scores correctly. Read once on the driver and logged there as warnings;
+   * the executors' own loads do not repeat them.
+   */
+  @transient private[spark] lazy val loadWarnings: Seq[String] = {
+    val m = Model.loadFile($(modelPath), 1)
+    val w = try m.warnings().toArray(new Array[String](0)).toSeq finally m.close()
+    w.foreach(msg => OMLEModel.log.warn(s"${$(modelPath)}: $msg"))
+    w
+  }
+
+  /** [[loadWarnings]] as an array, for Java and Python callers. */
+  def getLoadWarnings: Array[String] = loadWarnings.toArray
+
   // ── Output column count ──────────────────────────────────────────────────────
 
   /**
-   * Number of output values the model produces per input row.
-   * Determined by a single dummy prediction on the driver.
+   * Which model outputs feed which columns, and how wide each is. Determined
+   * once on the driver from the output specs and a single dummy prediction.
    */
-  private[spark] lazy val outputColsPerRow: Int = {
+  private[spark] lazy val outputPlan: OutputPlan = {
     val m = Model.loadFile($(modelPath), 1)
     try {
-      val n        = m.numInputs()
-      val hasStr   = (0 until n).exists(i => m.inputSpec(i).dtype() == DataType.STRING)
-      if (hasStr) {
-        val colNames = Array.tabulate(n)(i => m.inputSpec(i).name())
-        // Model.COL_*, not literals. These mirror OMLE_COL_* in the C header,
-        // and STRING moved from 1 to 2 when FLOAT64 support was added. A stale
-        // literal is not rejected anywhere: the runtime reads the char* array
-        // as double*, every row decodes to category index 0, and predictions
-        // are wrong without any error.
-        val colTypes = Array.tabulate(n)(i =>
-          if (m.inputSpec(i).dtype() == DataType.STRING) Model.COL_STRING
-          else Model.COL_FLOAT32)
-        val cols: Array[Object] = Array.tabulate(n)(i =>
-          if (colTypes(i) == Model.COL_STRING) Array("").asInstanceOf[Object]
-          else new Array[Float](1).asInstanceOf[Object])
-        m.predictColumns(colNames, colTypes, cols, 1).length
-      } else {
-        val nFeatures = totalInputFeatures(m)
-        m.predict(new Array[Float](nFeatures), 1, nFeatures).length
+      // One row of zeros / empty strings, through the same named-tensor path
+      // transform() uses, to learn each output's width and dtype.
+      val kinds = OMLEModel.inputKinds(m)
+      val tensors = Array.tabulate(m.numInputs()) { i =>
+        kinds(i) match {
+          case InputKind.Numeric => Tensor.ofFlat(Array(0.0), 1, 1)
+          case InputKind.Vec     =>
+            val w = OMLEModel.width(m, i); Tensor.ofFlat(new Array[Double](w), 1, w)
+          case InputKind.Str     => Tensor.ofStrings(Array(""), 1, 1)
+          case InputKind.StrSeq  => Tensor.ofStringRows(Array(Array.empty[String]))
+        }
       }
+      val outs =
+        try m.predictNamed(Array.tabulate(m.numInputs())(i => m.inputSpec(i).name()), tensors)
+        finally tensors.foreach(_.close())
+      // A string output declared [-1, K] is a list (padded items) even when K
+      // is 1 -- a rules model with one distinct consequent, or none. Only a
+      // rank-1 string output is a single label.
+      val lists = m.outputs().filter(_.shape().length >= 2).map(_.name()).toSet
+      OutputPlan.choose(m.outputs().toSeq.map(s => (s.name(), s.role())),
+                        outs.map(o => o.name() -> o.cols()).toMap,
+                        outs.filter(_.isString).map(_.name()).toSet, lists)
     } finally m.close()
+  }
+
+  /**
+   * Values per row of the main output: the probability vector when there is
+   * one, else the prediction. Kept for callers of the former width-only API.
+   */
+  private[spark] lazy val outputColsPerRow: Int = {
+    val p = outputPlan
+    if (p.prob.isDefined) p.probWidth else p.predWidth
   }
 
   // ── Schema ───────────────────────────────────────────────────────────────────
 
   override def transformSchema(schema: StructType): StructType = {
-    val nOut = outputColsPerRow
-    var s    = schema
-    if (nOut > 1)
+    val p = outputPlan
+    var s = schema
+    if (p.prob.isDefined)
       s = s.add(StructField($(probabilityCol), SQLDataTypes.VectorType, nullable = false))
-    s.add(StructField($(predictionCol), DoubleType, nullable = false))
+    val predType =
+      if (p.predictionIsStringArray) ArrayType(StringType, containsNull = false)
+      else if (p.predIsString) StringType
+      else if (p.predictionIsVector) SQLDataTypes.VectorType
+      else DoubleType
+    s.add(StructField($(predictionCol), predType, nullable = false))
   }
 
   // ── Transformer ──────────────────────────────────────────────────────────────
 
   override def transform(dataset: Dataset[_]): DataFrame = {
     val path         = $(modelPath)
-    val nOut         = outputColsPerRow
+    loadWarnings  // logged on the driver, before any executor loads the model
+    val plan         = outputPlan
     val schema       = dataset.schema
     val outputSchema = transformSchema(schema)
 
     // Compute input layout on the driver (one short model load, closed immediately).
-    val (colIndices, colWidths, colIsVector, colIsString) = inputLayout(path, schema)
-    val nFeaturesTotal = colWidths.sum
-    val hasStringInput = colIsString.contains(true)
+    val layout = inputLayout(path, schema)
 
     val rdd = dataset.toDF().rdd.mapPartitions { iter =>
       val model = Model.loadFile(path, 1)
@@ -152,53 +203,32 @@ class OMLEModel(override val uid: String) extends Transformer {
         if (rows.isEmpty) {
           Iterator.empty
         } else {
-          val nRows = rows.length
-
+          // One named tensor per model input, each in its own type.
+          val tensors = layout.tensors(rows)
           val output =
-            if (hasStringInput) {
-              // Per-column path: pass each input as its own typed array.
-              val colNames = Array.tabulate(colIndices.length)(i =>
-                model.inputSpec(i).name())
-              // See the note above on Model.COL_* versus integer literals.
-              val colTypes =
-                colIsString.map(s => if (s) Model.COL_STRING else Model.COL_FLOAT32)
-              val cols: Array[Object] = Array.tabulate(colIndices.length) { i =>
-                if (colIsString(i)) {
-                  Array.tabulate(nRows)(r => rows(r).getString(colIndices(i))): Object
-                } else {
-                  Array.tabulate(nRows)(r => toFloat(rows(r), colIndices(i))): Object
-                }
-              }
-              model.predictColumns(colNames, colTypes, cols, nRows)
-            } else {
-              // Flat float path (original).
-              val flat = new Array[Float](nRows * nFeaturesTotal)
-              for (r <- rows.indices) {
-                var col = 0
-                for (i <- colIndices.indices) {
-                  if (colIsVector(i)) {
-                    rows(r).getAs[Vector](colIndices(i)).foreachActive { (c, v) =>
-                      flat(r * nFeaturesTotal + col + c) = v.toFloat
-                    }
-                    col += colWidths(i)
-                  } else {
-                    flat(r * nFeaturesTotal + col) = toFloat(rows(r), colIndices(i))
-                    col += 1
-                  }
-                }
-              }
-              model.predict(flat, nRows, nFeaturesTotal)
-            }
+            try model.predictNamed(layout.names, tensors)
+            finally tensors.foreach(_.close())
+          val byName = output.map(o => o.name() -> o).toMap
+          val prob   = plan.prob.map(byName)
+          val pred   = plan.pred.map(byName)
 
+          // Values in the outputs' own dtypes: getDouble keeps a float64
+          // output's width (get() rounds to float32), and string outputs
+          // become string columns. Both were read as float32 before, which
+          // garbled strings and rounded every probability.
           rows.zipWithIndex.map { case (row, r) =>
-            if (nOut == 1) {
-              Row.fromSeq(row.toSeq :+ output(r).toDouble)
-            } else {
-              val probs = Vectors.dense(
-                Array.tabulate(nOut)(j => output(r * nOut + j).toDouble))
-              val pred  = (0 until nOut).maxBy(j => output(r * nOut + j)).toDouble
-              Row.fromSeq(row.toSeq :+ probs :+ pred)
+            val probVec = prob.map(o =>
+              Vectors.dense(Array.tabulate(o.cols())(j => o.getDouble(r, j))))
+            val prediction: Any = pred match {
+              case Some(o) if o.isString && plan.predictionIsStringArray => o.rowStrings(r).toSeq
+              case Some(o) if o.isString => o.getString(r, 0)
+              case Some(o) if o.cols() == 1 => o.getDouble(r, 0)
+              case Some(o) => Vectors.dense(Array.tabulate(o.cols())(j => o.getDouble(r, j)))
+              case None    =>   // no prediction output: the argmax of the probabilities
+                val o = prob.get
+                (0 until o.cols()).maxBy(j => o.getDouble(r, j)).toDouble
             }
+            Row.fromSeq(row.toSeq ++ probVec.toSeq :+ prediction)
           }.iterator
         }
       } finally {
@@ -213,58 +243,133 @@ class OMLEModel(override val uid: String) extends Transformer {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
-  /** Total number of scalar features across all model inputs. */
-  private def totalInputFeatures(m: Model): Int =
-    (0 until m.numInputs()).map { i =>
-      val s = m.inputSpec(i).shape()
-      if (s.length == 1) 1 else s(1).toInt
-    }.sum
-
   /**
-   * Returns `(colIndices, colWidths, colIsVector, colIsString)` describing how to read
-   * input values from a DataFrame row.
-   *
-   * For a single rank-2 input uses `featuresCol`; for all other cases
-   * uses the model's declared input names.
+   * How each model input is read from a row: a single rank-2 numeric input
+   * from `featuresCol`, everything else from the column named after the input.
    */
-  private def inputLayout(path: String, schema: StructType)
-      : (Array[Int], Array[Int], Array[Boolean], Array[Boolean]) = {
+  private def inputLayout(path: String, schema: StructType): InputLayout = {
     val m = Model.loadFile(path, 1)
     try {
-      val n = m.numInputs()
-      if (n == 1 && m.inputSpec(0).shape().length >= 2) {
-        // Single pre-assembled vector: use featuresCol (legacy / standard Spark ML path).
-        val idx   = schema.fieldIndex($(featuresCol))
-        val width = m.inputSpec(0).shape()(1).toInt
-        (Array(idx), Array(width), Array(true), Array(false))
-      } else {
-        // Multiple inputs or scalar inputs: look up each by its declared name.
-        val indices  = Array.tabulate(n)(i => schema.fieldIndex(m.inputSpec(i).name()))
-        val widths   = Array.tabulate(n) { i =>
-          val s = m.inputSpec(i).shape()
-          if (s.length == 1) 1 else s(1).toInt
-        }
-        val isVec    = Array.tabulate(n)(i => m.inputSpec(i).shape().length >= 2)
-        val isString = Array.tabulate(n)(i => m.inputSpec(i).dtype() == DataType.STRING)
-        (indices, widths, isVec, isString)
-      }
+      val n     = m.numInputs()
+      val kinds = OMLEModel.inputKinds(m)
+      val names = Array.tabulate(n)(i => m.inputSpec(i).name())
+      val indices =
+        if (n == 1 && kinds(0) == InputKind.Vec) Array(schema.fieldIndex($(featuresCol)))
+        else names.map(schema.fieldIndex)
+      InputLayout(names, indices, Array.tabulate(n)(i => OMLEModel.width(m, i)), kinds)
     } finally m.close()
   }
+}
 
-  /** Extract a numeric column value as Float, handling all Spark numeric types. */
-  private def toFloat(row: Row, idx: Int): Float =
-    row.get(idx) match {
-      case v: Double            => v.toFloat
-      case v: Float             => v
-      case v: Int               => v.toFloat
-      case v: Long              => v.toFloat
-      case v: java.lang.Double  => v.toFloat
-      case v: java.lang.Float   => v
-      case v: java.lang.Integer => v.toFloat
-      case v: java.lang.Long    => v.toFloat
-      case v: Number            => v.floatValue()
-      case null                 => 0f
+/** How one model input is fed. */
+private[spark] sealed trait InputKind extends Serializable
+private[spark] object InputKind {
+  /** A scalar number: float64 [n, 1]. */
+  case object Numeric extends InputKind
+  /** A numeric input several wide, from a `Vector` column: float64 [n, width]. */
+  case object Vec extends InputKind
+  /** A string: [n, 1]. */
+  case object Str extends InputKind
+  /** One row's strings (tokens, basket items), from `array<string>`: [n, longest], padded with "". */
+  case object StrSeq extends InputKind
+}
+
+/** Where each model input comes from, and how it is fed. */
+private[spark] final case class InputLayout(
+    names: Array[String], indices: Array[Int], widths: Array[Int], kinds: Array[InputKind]) {
+
+  /** The partition's rows as one named tensor per input; the caller closes them. */
+  def tensors(rows: Array[Row]): Array[Tensor] = {
+    val n = rows.length
+    Array.tabulate(names.length) { i =>
+      val idx = indices(i)
+      kinds(i) match {
+        case InputKind.Numeric =>
+          Tensor.ofFlat(Array.tabulate(n)(r => InputLayout.toDouble(rows(r), idx)), n, 1)
+        case InputKind.Vec =>
+          val w = widths(i)
+          val flat = new Array[Double](n * w)
+          for (r <- 0 until n) {
+            if (rows(r).isNullAt(idx)) java.util.Arrays.fill(flat, r * w, (r + 1) * w, Double.NaN)
+            else rows(r).getAs[Vector](idx).foreachActive((c, v) => flat(r * w + c) = v)
+          }
+          Tensor.ofFlat(flat, n, w)
+        case InputKind.Str =>
+          Tensor.ofStrings(Array.tabulate(n)(r =>
+            if (rows(r).isNullAt(idx)) "" else rows(r).get(idx).toString), n, 1)
+        case InputKind.StrSeq =>
+          Tensor.ofStringRows(Array.tabulate(n) { r =>
+            if (rows(r).isNullAt(idx)) Array.empty[String]
+            else rows(r).getSeq[Any](idx).map(v => if (v == null) "" else v.toString).toArray
+          })
+      }
     }
+  }
+}
+
+private[spark] object InputLayout {
+  /** A numeric column value as Double; null is NaN, OMLE's missing value. */
+  def toDouble(row: Row, idx: Int): Double =
+    if (row.isNullAt(idx)) Double.NaN
+    else row.get(idx) match {
+      case v: Double  => v
+      case v: Float   => v.toDouble
+      case v: Int     => v.toDouble
+      case v: Long    => v.toDouble
+      case v: Short   => v.toDouble
+      case v: Byte    => v.toDouble
+      case v: Boolean => if (v) 1.0 else 0.0
+      case v: java.math.BigDecimal => v.doubleValue()
+      case v: Number  => v.doubleValue()
+    }
+}
+
+/**
+ * Which model outputs become `predictionCol` and `probabilityCol`.
+ *
+ * @param pred      the prediction output, if the model has one
+ * @param predWidth its values per row
+ * @param prob      the probability output, if the model has one
+ * @param probWidth its values per row
+ * @param predIsString whether the prediction output holds strings
+ * @param predIsList   whether the prediction is declared [-1, K]: a list
+ */
+private[spark] final case class OutputPlan(
+    pred: Option[String], predWidth: Int, prob: Option[String], probWidth: Int,
+    predIsString: Boolean = false, predIsList: Boolean = false) {
+  /** A numeric prediction several values wide (multi-target, multi-label) is a Vector. */
+  def predictionIsVector: Boolean = pred.isDefined && predWidth > 1 && !predIsString
+  /** A string prediction several values wide (recommended items) is an array of strings. */
+  def predictionIsStringArray: Boolean =
+    pred.isDefined && predIsString && (predWidth > 1 || predIsList)
+}
+
+private[spark] object OutputPlan {
+
+  /**
+   * Pick the outputs by role, then by the conventional names, then — for a
+   * model that declares neither — by width as before: one column is a
+   * prediction, several are probabilities.
+   *
+   * It used to go by width alone, which read a multi-target regression's or a
+   * multi-label classifier's several prediction columns as class
+   * probabilities and replaced the prediction with their argmax.
+   */
+  def choose(specs: Seq[(String, OutputRole)], widths: Map[String, Int],
+             strings: Set[String] = Set.empty, lists: Set[String] = Set.empty): OutputPlan = {
+    val present = specs.filter { case (n, _) => widths.contains(n) }
+    def find(role: OutputRole, names: Set[String]): Option[String] =
+      present.collectFirst { case (n, r) if r == role => n }
+        .orElse(present.collectFirst { case (n, _) if names.contains(n) => n })
+    var pred = find(OutputRole.PREDICTION, Set("y_pred", "prediction"))
+    var prob = find(OutputRole.PROBABILITY, Set("y_prob", "probability"))
+    if (pred.isEmpty && prob.isEmpty && present.nonEmpty) {
+      val first = present.head._1
+      if (widths(first) == 1) pred = Some(first) else prob = Some(first)
+    }
+    OutputPlan(pred, pred.map(widths).getOrElse(1), prob, prob.map(widths).getOrElse(0),
+               predIsString = pred.exists(strings.contains), predIsList = pred.exists(lists.contains))
+  }
 }
 
 /**
@@ -272,12 +377,41 @@ class OMLEModel(override val uid: String) extends Transformer {
  */
 object OMLEModel {
 
+  private[spark] val log = LoggerFactory.getLogger(classOf[OMLEModel])
+
+  /**
+   * The OMLE format version this runtime reads, "MAJOR.MINOR.PATCH". It comes
+   * from the omle-runtime native library, which takes it from the header of
+   * omle.proto when it is built; nothing in omle-spark states it.
+   */
+  def formatVersion: String = Model.formatVersion()
+
+  /** Each input's kind, from its declared dtype and rank. */
+  private[spark] def inputKinds(m: Model): Array[InputKind] =
+    Array.tabulate(m.numInputs()) { i =>
+      val spec = m.inputSpec(i)
+      val wide = spec.shape().length >= 2
+      (spec.dtype() == DataType.STRING, wide) match {
+        case (true, true)   => InputKind.StrSeq
+        case (true, false)  => InputKind.Str
+        case (false, true)  => InputKind.Vec
+        case (false, false) => InputKind.Numeric
+      }
+    }
+
+  /** Values per row of input i: its declared width, or 1. */
+  private[spark] def width(m: Model, i: Int): Int = {
+    val s = m.inputSpec(i).shape()
+    if (s.length >= 2 && s(1) > 0) s(1).toInt else 1
+  }
+
   /**
    * Build a transformer for the OMLE model at `path`.
    *
    * The file is opened and closed immediately so that a missing path or an
    * unreadable model fails here, on the driver, rather than inside `transform`
-   * on every executor. Only the path is retained: the native model handle is
+   * on every executor, and so that any load warnings ([[OMLEModel#getLoadWarnings]])
+   * are logged here once. Only the path is retained: the native model handle is
    * not serialisable, so each partition reloads it from this path at run time.
    *
    * Named `loadFile` to match the Java binding's `Model.loadFile`, and to leave
@@ -292,8 +426,8 @@ object OMLEModel {
    * @throws java.lang.RuntimeException if the model cannot be loaded.
    */
   def loadFile(path: String): OMLEModel = {
-    val m = Model.loadFile(path, 1)
-    m.close()
-    new OMLEModel().setModelPath(path)
+    val t = new OMLEModel().setModelPath(path)
+    t.loadWarnings  // loads (and closes) the model: fails here, warns here
+    t
   }
 }

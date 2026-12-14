@@ -93,6 +93,15 @@ jobs:
             scala: "2.13.14"
             scala_bin: "2.13"
             python: "3.12"
+          # The newest Python, on the newest PySpark. No PySpark release lists
+          # 3.15 yet (4.3.0 stops at 3.14), so a failure here may be upstream
+          # rather than ours. The jar is the same 2.13 build as the row above,
+          # compiled against Spark 4.0.2, so this also checks that it still
+          # loads into a newer Spark 4.x.
+          - pyspark: "4.3.0"
+            scala: "2.13.14"
+            scala_bin: "2.13"
+            python: "3.15"
 
     steps:
       - uses: actions/checkout@v4.2.2

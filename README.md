@@ -89,10 +89,30 @@ val model = OMLEModel.loadFile("/path/to/model.omle")
 model.transform(features).select("prediction", "probability").show()
 ```
 
-`prediction` is always added, as a `Double`. `probability` is a `Vector` and is
-only added when the model produces more than one output column per row — so a
-regression model yields `prediction` alone, and selecting `probability` on one
-would fail.
+Output columns follow the model's declared outputs, chosen by their role
+(prediction, probability), or failing that by the names `y_pred` and `y_prob`:
+
+| The model has | `prediction` | `probability` |
+|---|---|---|
+| a one-column prediction (regression, classification) | `Double` | `Vector`, if it also has probabilities |
+| a multi-column prediction (multi-target regression, multi-label classification) | `Vector`, one value per target or label | `Vector`, if it also has probabilities |
+| probabilities only | `Double`, their argmax index | `Vector` |
+| a string label, declared `[-1]` (as `IndexToString` gives) | `String` | |
+| a list of strings, declared `[-1, K]` (the items an association-rules model such as FPGrowth recommends; a list even when K is 1) | `Array[String]`, the `""` padding dropped, as Spark's FPGrowth gives | |
+
+Values are read in the output's own dtype: float64 outputs keep their full
+width (they used to be rounded to float32), and string outputs become string
+columns (they used to come out as garbage numbers). Needs omle-runtime 0.5.4.
+
+A model that declares neither role nor name falls back to the width of its
+first output: one column is `prediction`, several are `probability` plus their
+argmax. Selecting `probability` on a model without probabilities fails.
+
+`OMLEModel.formatVersion` is the OMLE format version the runtime reads, which it
+takes from `omle.proto`; omle-spark doesn't state one itself. A model declaring
+another version still loads. If it carries no verification cases to prove it
+scores correctly, the runtime's warning is logged on the driver once, when the
+model is loaded or first used, and is returned by `getLoadWarnings`.
 
 ## PySpark
 
@@ -112,7 +132,11 @@ predictions.select("prediction", "probability").show()
 ```
 
 A model with multiple or scalar inputs reads each one by its spec name straight
-from the DataFrame, so no `VectorAssembler` is needed:
+from the DataFrame, so no `VectorAssembler` is needed. Each input's column may
+be a number, a `Vector`, a string, or, for a string input of shape `[-1, -1]`
+(one row's tokens or basket items, as an association-rules model reads), an
+`array<string>`. Numbers go in as float64; a null number is NaN, OMLE's missing
+value, and a null string or array is empty:
 
 ```python
 # Converted from Pipeline([VectorAssembler(["a", "b"]), RandomForestClassifier()]);
@@ -163,6 +187,15 @@ only when the models themselves need to change.
 `test_model_2f.omle` also exists in omle-runtime's Java tests. The two were
 produced by a single script while the projects shared a repository; they are
 independent now, so a change here has to be mirrored there deliberately.
+
+`test_model_label.omle`, `test_model_rules.omle` and `test_model_f64.omle`
+(string and float64 outputs) come from `scripts/gen_string_fixtures.py`, which
+writes them here and into omle-runtime's Java test resources.
+
+To test against an unreleased omle-runtime, `mvn install -Drevision=<v>-SNAPSHOT`
+in `omle-runtime/java`, then `sbt -Domle.runtime.version=<v>-SNAPSHOT test`
+(with `JAVA_TOOL_OPTIONS=-Djna.library.path=<dir of libomleruntime>` when the
+local jar carries no native library).
 
 ---
 

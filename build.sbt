@@ -1,7 +1,14 @@
 name := "omle-spark"
 
 // The omle-runtime release this transformer is built and tested against.
-val omleRuntimeVersion = "0.2.0"
+// 0.5.4: OutputSpec.role() and Model.predictOutputs / predictColumnsOutputs,
+// which OMLEModel uses to pick its output columns by role.
+// -Domle.runtime.version=<v> builds against another, a local snapshot say.
+val omleRuntimeVersion = sys.props.getOrElse("omle.runtime.version", "0.5.4")
+
+// A snapshot comes from the local Maven repository (`mvn install` in
+// omle-runtime/java); a release never consults it.
+resolvers ++= (if (omleRuntimeVersion.endsWith("-SNAPSHOT")) Seq(Resolver.mavenLocal) else Nil)
 
 // Maven Central rejects a release without homepage, licenses, developers and
 // scmInfo. sbt-ci-release reads them from ThisBuild, and supplies the version
