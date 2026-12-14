@@ -456,6 +456,7 @@ class TestFormatVersion:
 
     def test_current_version_loads_without_warnings(self, spark, tmp_path):
         import warnings as w
+
         from omle_spark import OMLEModel
         with w.catch_warnings():
             w.simplefilter("error")
@@ -464,6 +465,7 @@ class TestFormatVersion:
 
     def test_older_minors_load_without_warnings(self, spark, tmp_path):
         import warnings as w
+
         from omle_spark import OMLEModel
         major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
         for m in range(minor):

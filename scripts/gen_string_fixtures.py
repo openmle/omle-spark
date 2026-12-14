@@ -49,13 +49,15 @@ def label_model() -> bytes:
     node = Node(domain="omle.feature", op="MapValues", inputs=[NodeInput(name=NameRef("idx"))],
                 outputs=[NodeOutput(name="label", role=PRED)], attributes=[
                     omle.Attribute(name="keys", tensor=Tensor(
-                        type=TensorType(dtype=DataType.FLOAT64, shape=[3]), float64_data=[0.0, 1.0, 2.0])),
+                        type=TensorType(dtype=DataType.FLOAT64, shape=[3]),
+                        float64_data=[0.0, 1.0, 2.0])),
                     omle.Attribute(name="values", tensor=Tensor(
                         type=TensorType(dtype=DataType.STRING, shape=[3]),
                         string_data=["cat", "dog", "bird"]))])
     return ir_to_bytes(OMLEModel(
         inputs=[InputSpec(name="idx", type=TensorType(dtype=DataType.FLOAT64, shape=[-1]))],
-        outputs=[OutputSpec(name="label", role=PRED, type=TensorType(dtype=DataType.STRING, shape=[-1]))],
+        outputs=[OutputSpec(name="label", role=PRED,
+                            type=TensorType(dtype=DataType.STRING, shape=[-1]))],
         nodes=[node]))
 
 
@@ -113,7 +115,8 @@ def f64_model() -> bytes:
                         type=TensorType(dtype=DataType.FLOAT64, shape=[1]), float64_data=[1.0]))])
     return ir_to_bytes(OMLEModel(
         inputs=[InputSpec(name="x", type=TensorType(dtype=DataType.FLOAT64, shape=[-1, 1]))],
-        outputs=[OutputSpec(name="y", role=PRED, type=TensorType(dtype=DataType.FLOAT64, shape=[-1, 1]))],
+        outputs=[OutputSpec(name="y", role=PRED,
+                            type=TensorType(dtype=DataType.FLOAT64, shape=[-1, 1]))],
         nodes=[node]))
 
 
@@ -122,7 +125,8 @@ if __name__ == "__main__":
     java = REPO_ROOT.parent / "omle-runtime" / "java" / "src" / "test" / "resources"
     if java.exists():
         targets.append(java)
-    for name, make in [("test_model_label.omle", label_model), ("test_model_rules.omle", rules_model),
+    for name, make in [("test_model_label.omle", label_model),
+                       ("test_model_rules.omle", rules_model),
                        ("test_model_basket.omle", basket_model),
                        ("test_model_one_rule.omle", one_rule_model),
                        ("test_model_f64.omle", f64_model)]:
