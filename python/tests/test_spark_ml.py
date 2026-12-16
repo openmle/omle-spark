@@ -7,6 +7,7 @@ All tests are skipped when the omle-spark JAR is not present on disk.
 """
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -420,3 +421,67 @@ class TestLoadFileFactory:
             _make_class_df(spark, [(0.1, 0.0)]))
         assert "probability" in out.schema.fieldNames()
         assert "prediction" in out.schema.fieldNames()
+
+
+# ---------------------------------------------------------------------------
+# Format version and load warnings — mirrors OMLEFormatVersionSpec.scala.
+# Versions are computed from the runtime's, so a format bump needs no edit here.
+# ---------------------------------------------------------------------------
+
+class TestFormatVersion:
+    _SEMVER = re.compile(rb"(\d+)\.(\d+)\.(\d+)")
+
+    def _declaring(self, tmp_path, version: str) -> str:
+        from .conftest import _RESOURCES
+        data = bytearray((_RESOURCES / "test_model_label.omle").read_bytes())
+        # format_version is the first string field of the first message.
+        m = self._SEMVER.search(bytes(data))
+        assert m, "fixture declares no format version"
+        if len(m.group()) != len(version):
+            pytest.skip("in-place patch needs a version of the same length")
+        data[m.start():m.end()] = version.encode()
+        path = tmp_path / "declaring.omle"
+        path.write_bytes(bytes(data))
+        return str(path)
+
+    def test_format_version_is_the_one_omle_proto_states(self, spark):
+        from omle_spark import OMLEModel
+        v = OMLEModel.formatVersion()
+        assert re.fullmatch(r"\d+\.\d+\.\d+", v)
+        from .conftest import _REPO_ROOT
+        proto = _REPO_ROOT.parent / "omle" / "protobuf" / "omle.proto"
+        if not proto.exists():
+            pytest.skip("omle.proto not checked out alongside")
+        assert re.findall(r"(?m)^// Format version: (\S+)$", proto.read_text()) == [v]
+
+    def test_current_version_loads_without_warnings(self, spark, tmp_path):
+        import warnings as w
+
+        from omle_spark import OMLEModel
+        with w.catch_warnings():
+            w.simplefilter("error")
+            m = OMLEModel.loadFile(self._declaring(tmp_path, OMLEModel.formatVersion()))
+        assert m.getLoadWarnings() == []
+
+    def test_older_minors_load_without_warnings(self, spark, tmp_path):
+        import warnings as w
+
+        from omle_spark import OMLEModel
+        major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
+        for m in range(minor):
+            with w.catch_warnings():
+                w.simplefilter("error")
+                model = OMLEModel.loadFile(self._declaring(tmp_path, f"{major}.{m}.0"))
+            assert model.getLoadWarnings() == []
+
+    def test_newer_minor_warns_and_still_scores(self, spark, tmp_path):
+        from omle_spark import OMLEModel
+        major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
+        newer = f"{major}.{minor + 1}.0"
+        path = self._declaring(tmp_path, newer)
+        with pytest.warns(RuntimeWarning, match=re.escape(newer)):
+            m = OMLEModel.loadFile(path)
+        assert len(m.getLoadWarnings()) == 1
+        # the deferred constructor reports the same
+        assert OMLEModel(modelPath=path).getLoadWarnings() == m.getLoadWarnings()
+        assert m.transform(spark.createDataFrame([(0.0,), (1.0,)], "idx double")).count() == 2

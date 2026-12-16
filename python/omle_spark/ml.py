@@ -44,6 +44,8 @@ Scalar columns from a raw DataFrame (multi-input pipeline model)::
 
 from __future__ import annotations
 
+import warnings
+
 from pyspark import keyword_only
 from pyspark.ml.param import Param, Params, TypeConverters
 from pyspark.ml.wrapper import JavaTransformer
@@ -58,11 +60,14 @@ class OMLEModel(JavaTransformer):
     :class:`~pyspark.ml.feature.VectorAssembler` to build one from individual
     numeric columns.
 
-    Output columns depend on the model's output count:
+    Output columns follow the model's declared outputs, chosen by role
+    (falling back to the names ``y_pred`` / ``y_prob``):
 
-    * ``numOutputs == 1`` → *predictionCol* (``DoubleType``)
-    * ``numOutputs  > 1`` → *probabilityCol* (``VectorType``) +
-      *predictionCol* (``DoubleType``, argmax index)
+    * a one-column prediction → *predictionCol* (``DoubleType``)
+    * a multi-column prediction (multi-target, multi-label) → *predictionCol*
+      (``VectorType``)
+    * a probability output → *probabilityCol* (``VectorType``); with no
+      prediction output, *predictionCol* is its argmax index
 
     Parameters
     ----------
@@ -187,10 +192,41 @@ class OMLEModel(JavaTransformer):
                 "model on the driver; create a SparkSession first, or use "
                 "OMLEModel(modelPath=...) to defer loading."
             )
-        # Discarded: this call exists for its exceptions. Constructing through
-        # the Param below is what makes copy() and JVM sync work.
-        sc._jvm.io.github.openmle.spark.OMLEModel.loadFile(path)
+        # Discarded: this call exists for its exceptions and load warnings.
+        # Constructing through the Param below is what makes copy() and JVM
+        # sync work.
+        loaded = sc._jvm.io.github.openmle.spark.OMLEModel.loadFile(path)
+        for msg in loaded.getLoadWarnings():
+            warnings.warn(f"omle-spark: {path}: {msg}", RuntimeWarning, stacklevel=2)
         return cls(modelPath=path)
+
+    # ── Format version and load warnings ────────────────────────────────────
+
+    @staticmethod
+    def formatVersion() -> str:
+        """The OMLE format version this runtime reads, ``"MAJOR.MINOR.PATCH"``.
+
+        It comes from the omle-runtime native library, which takes it from the
+        header of ``omle.proto`` when it is built. Needs an active SparkContext.
+        """
+        from pyspark import SparkContext
+
+        sc = SparkContext._active_spark_context
+        if sc is None:
+            raise RuntimeError("OMLEModel.formatVersion needs an active SparkContext")
+        return str(sc._jvm.io.github.openmle.spark.OMLEModel.formatVersion())
+
+    def getLoadWarnings(self) -> list[str]:
+        """The runtime's advisories on loading the model, usually none.
+
+        Chiefly a model declaring a format version this runtime does not read
+        (:meth:`formatVersion`) with no verification cases to show it still
+        scores correctly: it loads and scores, but may differ from what its
+        producer computed. :meth:`loadFile` also raises each as a
+        ``RuntimeWarning``.
+        """
+        self._transfer_params_to_java()
+        return [str(w) for w in self._java_obj.getLoadWarnings()]
 
     # ── Setters ──────────────────────────────────────────────────────────────
 

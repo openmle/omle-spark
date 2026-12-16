@@ -28,11 +28,29 @@ predictions = model.transform(assembler.transform(df))
 ```
 
 A model with multiple or scalar inputs reads each one by name straight from the
-DataFrame, so no `VectorAssembler` is needed.
+DataFrame, so no `VectorAssembler` is needed. A column may be a number, a
+`Vector`, a string, or, for a string input of shape `[-1, -1]` (one row's tokens
+or basket items, as an association-rules model reads), an `array<string>`.
+Numbers go in as float64; a null number is NaN, OMLE's missing value, and a null
+string or array is empty.
 
-Output depends on the model's output count: a single output produces
-`predictionCol` (`DoubleType`); multiple outputs produce `probabilityCol`
-(`VectorType`) plus `predictionCol` holding the argmax.
+Output columns follow the model's declared outputs, chosen by role:
+
+| The model has | `predictionCol` | `probabilityCol` |
+|---|---|---|
+| a one-column prediction | `DoubleType` | `VectorType`, if it also has probabilities |
+| a multi-column prediction (multi-target, multi-label) | `VectorType` | `VectorType`, if it also has probabilities |
+| probabilities only | `DoubleType`, their argmax | `VectorType` |
+| a string label (declared `[-1]`) | `StringType` | |
+| a list of strings (declared `[-1, K]`: recommended items) | `ArrayType(StringType)`, the `""` padding dropped | |
+
+Values are read in each output's own dtype, float64 at full width.
+
+`OMLEModel.formatVersion()` gives the OMLE format version the bundled runtime
+reads. A model declaring a different one still loads; if it carries no
+verification cases to show it scores correctly, `loadFile` raises a
+`RuntimeWarning` saying so, and `model.getLoadWarnings()` returns the message.
+
 
 ## Setting up the session
 
