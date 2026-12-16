@@ -102,7 +102,7 @@ Output columns follow the model's declared outputs, chosen by their role
 
 Values are read in the output's own dtype: float64 outputs keep their full
 width (they used to be rounded to float32), and string outputs become string
-columns (they used to come out as garbage numbers). Needs omle-runtime 0.5.4.
+columns (they used to come out as garbage numbers). Needs omle-runtime 0.5.5.
 
 A model that declares neither role nor name falls back to the width of its
 first output: one column is `prediction`, several are `probability` plus their
