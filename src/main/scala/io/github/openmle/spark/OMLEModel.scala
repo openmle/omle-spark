@@ -25,7 +25,9 @@ import org.slf4j.LoggerFactory
  *
  * Numbers go in as float64 (Spark's own width; they used to be rounded to
  * float32 first), and a null number as NaN, OMLE's missing value (it used to
- * be 0). A null string or array is empty.
+ * be 0). A null string goes in as a null string, OMLE's missing string,
+ * distinct from "" (with omle-runtime 0.6.0 or later; earlier ones read it as
+ * ""), and a null string prediction comes out as null. A null array is empty.
  *
  * Output columns follow the model's declared outputs, chosen by role
  * (falling back to the names `y_pred` / `y_prob`):
@@ -181,7 +183,8 @@ class OMLEModel(override val uid: String) extends Transformer {
       else if (p.predIsString) StringType
       else if (p.predictionIsVector) SQLDataTypes.VectorType
       else DoubleType
-    s.add(StructField($(predictionCol), predType, nullable = false))
+    // A string prediction may be null: a missing string.
+    s.add(StructField($(predictionCol), predType, nullable = p.predIsString && !p.predictionIsStringArray))
   }
 
   // ── Transformer ──────────────────────────────────────────────────────────────
@@ -295,8 +298,9 @@ private[spark] final case class InputLayout(
           }
           Tensor.ofFlat(flat, n, w)
         case InputKind.Str =>
+          // null stays null: a missing string, not "".
           Tensor.ofStrings(Array.tabulate(n)(r =>
-            if (rows(r).isNullAt(idx)) "" else rows(r).get(idx).toString), n, 1)
+            if (rows(r).isNullAt(idx)) null else rows(r).get(idx).toString), n, 1)
         case InputKind.StrSeq =>
           Tensor.ofStringRows(Array.tabulate(n) { r =>
             if (rows(r).isNullAt(idx)) Array.empty[String]

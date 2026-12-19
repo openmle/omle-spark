@@ -20,7 +20,7 @@ rather than through a Python UDF.
 ### Scala
 
 ```scala
-libraryDependencies += "io.github.openmle" %% "omle-spark" % "0.5.0"
+libraryDependencies += "io.github.openmle" %% "omle-spark" % "0.6.0"
 ```
 
 Cross-built for Scala 2.12 and 2.13, which is not cosmetic: Spark 3.5 is built
@@ -32,7 +32,7 @@ part of the artifact id:
 <dependency>
   <groupId>io.github.openmle</groupId>
   <artifactId>omle-spark_2.13</artifactId>
-  <version>0.5.0</version>
+  <version>0.6.0</version>
 </dependency>
 ```
 

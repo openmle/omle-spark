@@ -1,11 +1,10 @@
 name := "omle-spark"
 
 // The omle-runtime release this transformer is built and tested against.
-// It needs 0.5.5 or later for OutputSpec.role() and Model.predictOutputs /
-// predictColumnsOutputs, which OMLEModel uses to pick its output columns by
-// role.
+// It needs 0.6.0 or later: format 0.6 (before 1.0 a runtime reads one format
+// MINOR only), and null strings passed through as null.
 // -Domle.runtime.version=<v> builds against another, a local snapshot say.
-val omleRuntimeVersion = sys.props.getOrElse("omle.runtime.version", "0.5.5")
+val omleRuntimeVersion = sys.props.getOrElse("omle.runtime.version", "0.6.0")
 
 // A snapshot comes from the local Maven repository (`mvn install` in
 // omle-runtime/java); a release never consults it.
