@@ -46,10 +46,13 @@ Output columns follow the model's declared outputs, chosen by role:
 
 Values are read in each output's own dtype, float64 at full width.
 
-`OMLEModel.formatVersion()` gives the OMLE format version the bundled runtime
-reads. A model declaring a different one still loads; if it carries no
-verification cases to show it scores correctly, `loadFile` raises a
-`RuntimeWarning` saying so, and `model.getLoadWarnings()` returns the message.
+`OMLEModel.formatVersion()` reports the OMLE format version the bundled runtime
+reads. Before 1.0, `loadFile` rejects models that declare a different major or
+minor version. Any patch in the same minor version is compatible.
+
+If the declared version is malformed and the model has no verification cases,
+`loadFile` emits a `RuntimeWarning`. `model.getLoadWarnings()` returns the
+warning messages.
 
 
 ## Setting up the session

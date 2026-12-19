@@ -12,7 +12,7 @@ import java.io.{File, FileOutputStream}
  * a string prediction came out as garbage numbers and float64 values were
  * rounded. Fixtures from scripts/gen_string_fixtures.py:
  *
- *   test_model_label.omle — idx -> {0: cat, 1: dog, 2: bird}, "" otherwise
+ *   test_model_label.omle — idx -> {0: cat, 1: dog, 2: bird}, null otherwise
  *   test_model_rules.omle — item -> recommended items, by the rules
  *                           {milk} -> bread, {milk} -> butter, {bread} -> jam
  *   test_model_basket.omle — the same rules reading an array<string> basket
@@ -49,7 +49,7 @@ class OMLEStringOutputsSpec extends AnyFunSuite with BeforeAndAfterAll {
     val model = OMLEModel.loadFile(files("label").getPath)
     val out = model.transform(df)
     assert(out.schema("prediction").dataType == StringType)
-    assert(out.select("prediction").as[String].collect().toSeq == Seq("bird", "cat", "", "dog"))
+    assert(out.select("prediction").as[String].collect().toSeq == Seq("bird", "cat", null, "dog"))
   }
 
   test("recommended items are an array of strings, padding dropped") {
@@ -100,7 +100,7 @@ class OMLEStringOutputsSpec extends AnyFunSuite with BeforeAndAfterAll {
     val idx = Seq(Option(2.0), Option.empty[Double]).toDF("idx")
     val labels = OMLEModel.loadFile(files("label").getPath).transform(idx)
       .select("prediction").as[String].collect().toSeq
-    assert(labels == Seq("bird", ""))   // NaN has no label
+    assert(labels == Seq("bird", null))   // NaN has no label: null
   }
 
   test("a list one column wide is still an array (declared [-1, 1])") {

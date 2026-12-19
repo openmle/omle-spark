@@ -454,34 +454,43 @@ class TestFormatVersion:
             pytest.skip("omle.proto not checked out alongside")
         assert re.findall(r"(?m)^// Format version: (\S+)$", proto.read_text()) == [v]
 
-    def test_current_version_loads_without_warnings(self, spark, tmp_path):
+    @pytest.mark.parametrize("patch_offset", [0, 1], ids=["current", "next_patch"])
+    def test_same_minor_loads_without_warnings(self, spark, tmp_path, patch_offset):
         import warnings as w
 
         from omle_spark import OMLEModel
+        minor_version, patch = OMLEModel.formatVersion().rsplit(".", 1)
+        path = self._declaring(tmp_path, f"{minor_version}.{int(patch) + patch_offset}")
         with w.catch_warnings():
             w.simplefilter("error")
-            m = OMLEModel.loadFile(self._declaring(tmp_path, OMLEModel.formatVersion()))
+            m = OMLEModel.loadFile(path)
         assert m.getLoadWarnings() == []
 
-    def test_older_minors_load_without_warnings(self, spark, tmp_path):
-        import warnings as w
+    def test_another_minor_is_refused_before_1_0(self, spark, tmp_path):
+        """Before 1.0 another MINOR may number its fields differently, so a
+        model declaring one (older or newer) is refused rather than read."""
+        from py4j.protocol import Py4JJavaError
 
         from omle_spark import OMLEModel
         major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
-        for m in range(minor):
-            with w.catch_warnings():
-                w.simplefilter("error")
-                model = OMLEModel.loadFile(self._declaring(tmp_path, f"{major}.{m}.0"))
-            assert model.getLoadWarnings() == []
+        if major != 0:
+            pytest.skip("from 1.0 an older minor loads")
+        for other_minor in [*range(minor), minor + 1]:
+            version = f"{major}.{other_minor}.0"
+            path = self._declaring(tmp_path, version)
+            with pytest.raises(Py4JJavaError, match=re.escape(f"schema version {version}")) as exc:
+                OMLEModel.loadFile(path)
+            assert f"{major}.{minor}.x only" in str(exc.value)
 
-    def test_newer_minor_warns_and_still_scores(self, spark, tmp_path):
+    def test_malformed_version_warns_and_still_scores(self, spark, tmp_path):
         from omle_spark import OMLEModel
-        major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
-        newer = f"{major}.{minor + 1}.0"
-        path = self._declaring(tmp_path, newer)
-        with pytest.warns(RuntimeWarning, match=re.escape(newer)):
-            m = OMLEModel.loadFile(path)
-        assert len(m.getLoadWarnings()) == 1
-        # the deferred constructor reports the same
-        assert OMLEModel(modelPath=path).getLoadWarnings() == m.getLoadWarnings()
-        assert m.transform(spark.createDataFrame([(0.0,), (1.0,)], "idx double")).count() == 2
+        malformed = OMLEModel.formatVersion()[:-1] + "x"
+        path = self._declaring(tmp_path, malformed)
+        with pytest.warns(RuntimeWarning, match=re.escape(malformed)):
+            model = OMLEModel.loadFile(path)
+        warnings = model.getLoadWarnings()
+        assert len(warnings) == 1
+        assert malformed in warnings[0]
+        assert OMLEModel(modelPath=path).getLoadWarnings() == warnings
+        df = spark.createDataFrame([(0.0,), (1.0,)], "idx double")
+        assert [row.prediction for row in model.transform(df).collect()] == ["cat", "dog"]

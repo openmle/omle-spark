@@ -60,20 +60,16 @@ class OMLEFormatVersionSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(t.getLoadWarnings.isEmpty)
   }
 
-  test("a model at an older minor version loads without warnings") {
+  test("before 1.0 a model at another minor version is refused") {
+    // Another MINOR may number its fields differently: decoding it could put
+    // values in the wrong fields without an error.
     val Semver(major, minor, _) = OMLEModel.formatVersion
-    for (m <- 0 until minor.toInt)
-      assert(OMLEModel.loadFile(declaring(s"$major.$m.0").getPath).getLoadWarnings.isEmpty, s"$major.$m.0")
-  }
-
-  test("a model at a newer minor version loads, with a warning") {
-    val Semver(major, minor, _) = OMLEModel.formatVersion
-    val newer = s"$major.${minor.toInt + 1}.0"
-    val t = OMLEModel.loadFile(declaring(newer).getPath)
-    assert(t.getLoadWarnings.length == 1)
-    assert(t.getLoadWarnings.head.contains(newer))
-    // still scores
-    val ss = spark; import ss.implicits._
-    assert(t.transform(Seq(0.0, 1.0).toDF("idx")).count() == 2)
+    assume(major == "0", "from 1.0 an older minor loads")
+    val others = (0 until minor.toInt).map(m => s"$major.$m.0") :+ s"$major.${minor.toInt + 1}.0"
+    for (v <- others) {
+      val e = intercept[Exception](OMLEModel.loadFile(declaring(v).getPath))
+      assert(e.getMessage.contains(v), e.getMessage)
+      assert(e.getMessage.contains(s"$major.$minor.x only"), e.getMessage)
+    }
   }
 }
