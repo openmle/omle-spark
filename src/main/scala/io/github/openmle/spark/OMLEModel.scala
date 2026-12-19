@@ -112,11 +112,9 @@ class OMLEModel(override val uid: String) extends Transformer {
   // ── Load warnings ────────────────────────────────────────────────────────────
 
   /**
-   * The runtime's advisories on loading this model, usually none: chiefly a
-   * model declaring an OMLE format version this runtime does not read
-   * (`OMLEModel.formatVersion`) with no verification cases to show it still
-   * scores correctly. Read once on the driver and logged there as warnings;
-   * the executors' own loads do not repeat them.
+   * The driver reads and logs the runtime's advisories once. Executors do
+   * not repeat them. Before 1.0, a different major or minor format version
+   * causes a load error.
    */
   @transient private[spark] lazy val loadWarnings: Seq[String] = {
     val m = Model.loadFile($(modelPath), 1)

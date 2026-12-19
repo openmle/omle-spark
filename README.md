@@ -108,11 +108,14 @@ A model that declares neither role nor name falls back to the width of its
 first output: one column is `prediction`, several are `probability` plus their
 argmax. Selecting `probability` on a model without probabilities fails.
 
-`OMLEModel.formatVersion` is the OMLE format version the runtime reads, which it
-takes from `omle.proto`; omle-spark doesn't state one itself. A model declaring
-another version still loads. If it carries no verification cases to prove it
-scores correctly, the runtime's warning is logged on the driver once, when the
-model is loaded or first used, and is returned by `getLoadWarnings`.
+`OMLEModel.formatVersion` reports the OMLE format version the runtime reads
+from `omle.proto`. Before 1.0, the runtime rejects models that declare a
+different major or minor version because field numbers may have changed.
+Any patch in the same minor version is compatible. For example, a 0.6.x
+runtime accepts 0.6.1 and rejects 0.5.0 and 0.7.0.
+
+The driver logs load warnings once when the model is loaded or first used.
+`getLoadWarnings` returns those messages.
 
 ## PySpark
 

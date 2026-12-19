@@ -219,11 +219,8 @@ class OMLEModel(JavaTransformer):
     def getLoadWarnings(self) -> list[str]:
         """The runtime's advisories on loading the model, usually none.
 
-        Chiefly a model declaring a format version this runtime does not read
-        (:meth:`formatVersion`) with no verification cases to show it still
-        scores correctly: it loads and scores, but may differ from what its
-        producer computed. :meth:`loadFile` also raises each as a
-        ``RuntimeWarning``.
+        :meth:`loadFile` emits each advisory as a ``RuntimeWarning``. Before
+        1.0, a different major or minor format version causes a load error.
         """
         self._transfer_params_to_java()
         return [str(w) for w in self._java_obj.getLoadWarnings()]
