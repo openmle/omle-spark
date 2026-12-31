@@ -466,21 +466,43 @@ class TestFormatVersion:
             m = OMLEModel.loadFile(path)
         assert m.getLoadWarnings() == []
 
-    def test_another_minor_is_refused_before_1_0(self, spark, tmp_path):
-        """Before 1.0 another MINOR may number its fields differently, so a
-        model declaring one (older or newer) is refused rather than read."""
+    def test_older_minor_back_to_0_6_loads_without_warnings(self, spark, tmp_path):
+        import warnings as w
+
+        from omle_spark import OMLEModel
+        major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
+        if major != 0:
+            pytest.skip("pins the pre-1.0 floor")
+        for other_minor in range(6, minor):
+            path = self._declaring(tmp_path, f"{major}.{other_minor}.3")
+            with w.catch_warnings():
+                w.simplefilter("error")
+                m = OMLEModel.loadFile(path)
+            assert m.getLoadWarnings() == []
+
+    def test_newer_minor_loads_with_a_warning(self, spark, tmp_path):
+        from omle_spark import OMLEModel
+        major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
+        version = f"{major}.{minor + 1}.0"
+        path = self._declaring(tmp_path, version)
+        with pytest.warns(RuntimeWarning, match=re.escape(version)):
+            model = OMLEModel.loadFile(path)
+        assert any(version in w for w in model.getLoadWarnings())
+
+    def test_older_than_0_6_or_another_major_is_refused(self, spark, tmp_path):
+        """It may number its fields differently: decoding it could put values
+        in the wrong fields without an error."""
         from py4j.protocol import Py4JJavaError
 
         from omle_spark import OMLEModel
         major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
         if major != 0:
-            pytest.skip("from 1.0 an older minor loads")
-        for other_minor in [*range(minor), minor + 1]:
-            version = f"{major}.{other_minor}.0"
+            pytest.skip("pins the pre-1.0 floor")
+        for version in [*(f"{major}.{m}.0" for m in range(6)), f"{major + 1}.0.0"]:
             path = self._declaring(tmp_path, version)
             with pytest.raises(Py4JJavaError, match=re.escape(f"schema version {version}")) as exc:
                 OMLEModel.loadFile(path)
-            assert f"{major}.{minor}.x only" in str(exc.value)
+            assert f"{major}.{minor}.x" in str(exc.value)
 
     def test_malformed_version_warns_and_still_scores(self, spark, tmp_path):
         from omle_spark import OMLEModel
