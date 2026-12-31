@@ -60,16 +60,32 @@ class OMLEFormatVersionSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(t.getLoadWarnings.isEmpty)
   }
 
-  test("before 1.0 a model at another minor version is refused") {
-    // Another MINOR may number its fields differently: decoding it could put
-    // values in the wrong fields without an error.
+  test("an older minor back to 0.6 loads without warnings") {
     val Semver(major, minor, _) = OMLEModel.formatVersion
-    assume(major == "0", "from 1.0 an older minor loads")
-    val others = (0 until minor.toInt).map(m => s"$major.$m.0") :+ s"$major.${minor.toInt + 1}.0"
+    assume(major == "0", "pins the pre-1.0 floor")
+    for (m <- 6 until minor.toInt) {
+      val t = OMLEModel.loadFile(declaring(s"$major.$m.3").getPath)
+      assert(t.getLoadWarnings.isEmpty)
+    }
+  }
+
+  test("a newer minor loads with a warning") {
+    val Semver(major, minor, _) = OMLEModel.formatVersion
+    val v = s"$major.${minor.toInt + 1}.0"
+    val t = OMLEModel.loadFile(declaring(v).getPath)
+    assert(t.getLoadWarnings.exists(_.contains(v)), t.getLoadWarnings.mkString("; "))
+  }
+
+  test("an older minor than 0.6, or another major, is refused") {
+    // It may number its fields differently: decoding it could put values in
+    // the wrong fields without an error.
+    val Semver(major, minor, _) = OMLEModel.formatVersion
+    assume(major == "0", "pins the pre-1.0 floor")
+    val others = (0 until 6).map(m => s"$major.$m.0") :+ s"${major.toInt + 1}.0.0"
     for (v <- others) {
       val e = intercept[Exception](OMLEModel.loadFile(declaring(v).getPath))
       assert(e.getMessage.contains(v), e.getMessage)
-      assert(e.getMessage.contains(s"$major.$minor.x only"), e.getMessage)
+      assert(e.getMessage.contains(s"$major.$minor.x"), e.getMessage)
     }
   }
 }

@@ -20,8 +20,14 @@ callable``.
 
 Input columns are resolved from the model's declared input specs:
 
-* **Single rank-2 input** (shape ``[-1, n_features]``): reads from *featuresCol*
-  (standard Spark ML convention for pre-assembled feature vectors).
+* **Single rank-2 numeric input whose features name its columns**: reads
+  those columns directly from the DataFrame, in the model's order, unless
+  *featuresCol* is set — no ``VectorAssembler`` required. This is how
+  omle-convert writes a pipeline over numeric columns of one type.
+  Needs omle-runtime 0.7.0.
+* **Any other single rank-2 input** (shape ``[-1, n_features]``), or one when
+  *featuresCol* is set or the DataFrame lacks a named column: reads from
+  *featuresCol* (standard Spark ML convention for pre-assembled feature vectors).
 * **Multiple inputs or scalar inputs**: reads each input by its spec name
   directly from the DataFrame — no ``VectorAssembler`` required.
 
@@ -34,10 +40,11 @@ Pre-assembled vector (single featuresCol)::
     model = OMLEModel.loadFile("/path/to/model.omle")
     predictions = model.transform(assembler.transform(df))
 
-Scalar columns from a raw DataFrame (multi-input pipeline model)::
+Columns from a raw DataFrame (pipeline model)::
 
     # model was converted from Pipeline([VectorAssembler([\"a\",\"b\"]), RF])
-    # its input specs are \"a\" and \"b\" (scalar)
+    # on double columns: its one input is X [-1, 2], features \"a\" and \"b\"
+    # (columns of different types would be the scalar inputs \"a\" and \"b\")
     model = OMLEModel.loadFile("/path/to/pipeline.omle")
     predictions = model.transform(raw_df)   # raw_df has columns \"a\", \"b\"
 """
@@ -55,9 +62,10 @@ class OMLEModel(JavaTransformer):
     """Spark ML Transformer that scores an OMLE model.
 
     Loads an OMLE protobuf model from *modelPath* and applies it to a
-    DataFrame.  The input features are read from a single assembled
-    :class:`pyspark.ml.linalg.Vector` column (*featuresCol*).  Use
-    :class:`~pyspark.ml.feature.VectorAssembler` to build one from individual
+    DataFrame.  The input features are read from the columns the model's
+    inputs name (see the module docstring), or from a single assembled
+    :class:`pyspark.ml.linalg.Vector` column (*featuresCol*), which
+    :class:`~pyspark.ml.feature.VectorAssembler` builds from individual
     numeric columns.
 
     Output columns follow the model's declared outputs, chosen by role
@@ -74,7 +82,9 @@ class OMLEModel(JavaTransformer):
     modelPath : str
         Local (or HDFS-cached) path to the ``.omle`` model file.
     featuresCol : str, default ``"features"``
-        Column containing the assembled feature ``Vector``.
+        Column containing the assembled feature ``Vector``. Read for a model
+        with a single rank-2 input when it is set, or when that input's
+        features do not name columns the DataFrame has.
     predictionCol : str, default ``"prediction"``
         Name of the output prediction column.
     probabilityCol : str, default ``"probability"``

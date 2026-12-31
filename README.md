@@ -20,7 +20,7 @@ rather than through a Python UDF.
 ### Scala
 
 ```scala
-libraryDependencies += "io.github.openmle" %% "omle-spark" % "0.6.0"
+libraryDependencies += "io.github.openmle" %% "omle-spark" % "0.7.0"
 ```
 
 Cross-built for Scala 2.12 and 2.13, which is not cosmetic: Spark 3.5 is built
@@ -32,7 +32,7 @@ part of the artifact id:
 <dependency>
   <groupId>io.github.openmle</groupId>
   <artifactId>omle-spark_2.13</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
 </dependency>
 ```
 
@@ -109,10 +109,12 @@ first output: one column is `prediction`, several are `probability` plus their
 argmax. Selecting `probability` on a model without probabilities fails.
 
 `OMLEModel.formatVersion` reports the OMLE format version the runtime reads
-from `omle.proto`. Before 1.0, the runtime rejects models that declare a
-different major or minor version because field numbers may have changed.
-Any patch in the same minor version is compatible. For example, a 0.6.x
-runtime accepts 0.6.1 and rejects 0.5.0 and 0.7.0.
+from `omle.proto`. The runtime reads models of its own minor version and older
+ones back to 0.6, the oldest whose field numbers the format keeps. A newer
+minor version loads with a warning unless its verification cases pass, and a
+minor version older than 0.6 or another major version is rejected, because its
+field numbers may differ. For example, a 0.7.x runtime accepts 0.7.1 and
+0.6.3, warns on 0.8.0, and rejects 0.5.0.
 
 The driver logs load warnings once when the model is loaded or first used.
 `getLoadWarnings` returns those messages.
@@ -120,8 +122,25 @@ The driver logs load warnings once when the model is loaded or first used.
 ## PySpark
 
 Input columns are resolved from the model's declared input specs. A model with a
-single rank-2 input (`[-1, n_features]`) reads from `featuresCol`, the usual
-Spark ML convention for a pre-assembled vector:
+single rank-2 numeric input (`[-1, n_features]`) whose features name its
+columns reads those columns straight from the DataFrame, in the model's order
+whatever their order in the DataFrame, so no `VectorAssembler` is needed. That
+is how omle-convert writes a pipeline over numeric columns of one type, such as
+`Pipeline([VectorAssembler(["a", "b"]), StandardScaler(), LogisticRegression()])`
+on double columns `a` and `b`. Numbers of any type go in as float64, and a null
+as NaN. It needs omle-runtime 0.7.0, which reports an input's feature names
+(`InputSpec.featureNames`):
+
+```python
+# The model's one input is X [-1, 2], its features named "a" and "b".
+model = OMLEModel.loadFile("/path/to/pipeline.omle")
+predictions = model.transform(raw_df)      # raw_df has columns "a" and "b"
+```
+
+Setting `featuresCol` reads the assembled vector from that column instead. So
+does a rank-2 input whose features do not name every column, or a DataFrame
+that lacks one of the named columns. `featuresCol` is the usual Spark ML
+convention for a pre-assembled vector:
 
 ```python
 from omle_spark import OMLEModel
@@ -142,10 +161,11 @@ be a number, a `Vector`, a string, or, for a string input of shape `[-1, -1]`
 value, and a null string or array is empty:
 
 ```python
-# Converted from Pipeline([VectorAssembler(["a", "b"]), RandomForestClassifier()]);
-# the model's input specs are the scalar columns "a" and "b".
+# Converted from Pipeline([VectorAssembler(["age", "income"]), RandomForestClassifier()])
+# with age an int column and income a double: columns of different types are
+# inputs of their own, the scalar columns "age" and "income".
 model = OMLEModel.loadFile("/path/to/pipeline.omle")
-predictions = model.transform(raw_df)      # raw_df has columns "a" and "b"
+predictions = model.transform(raw_df)      # raw_df has columns "age" and "income"
 ```
 
 The API mirrors the Scala side: the `OMLEModel.loadFile` factory, and the

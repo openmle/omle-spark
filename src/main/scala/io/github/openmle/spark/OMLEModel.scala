@@ -15,8 +15,14 @@ import org.slf4j.LoggerFactory
  * Loads a model from a local `.omle` file and applies it to a Spark DataFrame.
  *
  * Input columns are determined by the model's declared input specs:
- *  - Single rank-2 input (shape `[-1, n]`): reads from *featuresCol*
- *    (standard Spark ML convention for pre-assembled feature vectors).
+ *  - Single rank-2 numeric input (shape `[-1, n]`) whose features name its
+ *    columns, each a column of the DataFrame: reads those columns, in the
+ *    model's order, into the matrix (a converted
+ *    `Pipeline([VectorAssembler, ...])` over numeric columns of one type),
+ *    unless *featuresCol* is set.
+ *  - Any other single rank-2 input, or one when *featuresCol* is set: reads
+ *    from *featuresCol* (standard Spark ML convention for pre-assembled
+ *    feature vectors).
  *  - Multiple inputs, or a single rank-1 (scalar) input: reads each input by
  *    its spec name directly from the DataFrame.  Individual columns may be
  *    scalar numerics (`DoubleType`, `LongType`, etc.), assembled `Vector`
@@ -73,7 +79,9 @@ class OMLEModel(override val uid: String) extends Transformer {
   // converter emits the placeholder "X" for it, which is not what the caller's
   // VectorAssembler wrote the vector to. The model cannot know that name, so it
   // has to come from here -- the same reason Spark's own PredictionModel gives
-  // every *fitted* model a setFeaturesCol.
+  // every *fitted* model a setFeaturesCol. A rank-2 input whose features name
+  // its columns is read from those columns instead, when the DataFrame has
+  // them all and this param is not set.
   //
   // Models with multiple or scalar inputs do not use this param at all;
   // inputLayout looks those up by their declared spec names, which are real
@@ -81,7 +89,8 @@ class OMLEModel(override val uid: String) extends Transformer {
   val featuresCol: Param[String] =
     new Param(this, "featuresCol",
       "Column containing the assembled feature Vector — used only when the model " +
-      "has a single rank-2 input (standard Spark ML convention).")
+      "has a single rank-2 input (standard Spark ML convention), and, when it is " +
+      "not set, only if the DataFrame lacks a column the input's features name.")
 
   val predictionCol: Param[String] =
     new Param(this, "predictionCol",
@@ -141,7 +150,7 @@ class OMLEModel(override val uid: String) extends Transformer {
       val tensors = Array.tabulate(m.numInputs()) { i =>
         kinds(i) match {
           case InputKind.Numeric => Tensor.ofFlat(Array(0.0), 1, 1)
-          case InputKind.Vec     =>
+          case InputKind.Vec | InputKind.Columns =>
             val w = OMLEModel.width(m, i); Tensor.ofFlat(new Array[Double](w), 1, w)
           case InputKind.Str     => Tensor.ofStrings(Array(""), 1, 1)
           case InputKind.StrSeq  => Tensor.ofStringRows(Array(Array.empty[String]))
@@ -246,7 +255,9 @@ class OMLEModel(override val uid: String) extends Transformer {
 
   /**
    * How each model input is read from a row: a single rank-2 numeric input
-   * from `featuresCol`, everything else from the column named after the input.
+   * from the columns its features name (when the DataFrame has them all and
+   * `featuresCol` is not set) or else from `featuresCol`, everything else from
+   * the column named after the input.
    */
   private def inputLayout(path: String, schema: StructType): InputLayout = {
     val m = Model.loadFile(path, 1)
@@ -254,10 +265,19 @@ class OMLEModel(override val uid: String) extends Transformer {
       val n     = m.numInputs()
       val kinds = OMLEModel.inputKinds(m)
       val names = Array.tabulate(n)(i => m.inputSpec(i).name())
-      val indices =
-        if (n == 1 && kinds(0) == InputKind.Vec) Array(schema.fieldIndex($(featuresCol)))
-        else names.map(schema.fieldIndex)
-      InputLayout(names, indices, Array.tabulate(n)(i => OMLEModel.width(m, i)), kinds)
+      val widths = Array.tabulate(n)(i => OMLEModel.width(m, i))
+      if (n == 1 && kinds(0) == InputKind.Vec) {
+        val features = m.inputSpec(0).featureNames()
+        val byColumns = !isSet(featuresCol) && features.length == widths(0) &&
+          features.forall(f => f.nonEmpty && schema.fieldNames.contains(f))
+        if (byColumns)
+          InputLayout(names, Array(features.map(schema.fieldIndex)), widths,
+                      Array(InputKind.Columns))
+        else
+          InputLayout(names, Array(Array(schema.fieldIndex($(featuresCol)))), widths, kinds)
+      } else {
+        InputLayout(names, names.map(c => Array(schema.fieldIndex(c))), widths, kinds)
+      }
     } finally m.close()
   }
 }
@@ -269,21 +289,27 @@ private[spark] object InputKind {
   case object Numeric extends InputKind
   /** A numeric input several wide, from a `Vector` column: float64 [n, width]. */
   case object Vec extends InputKind
+  /** A numeric input several wide, one scalar column per slot: float64 [n, width]. */
+  case object Columns extends InputKind
   /** A string: [n, 1]. */
   case object Str extends InputKind
   /** One row's strings (tokens, basket items), from `array<string>`: [n, longest], padded with "". */
   case object StrSeq extends InputKind
 }
 
-/** Where each model input comes from, and how it is fed. */
+/**
+ * Where each model input comes from, and how it is fed: the row fields it
+ * reads (one, or one per slot for [[InputKind.Columns]]).
+ */
 private[spark] final case class InputLayout(
-    names: Array[String], indices: Array[Int], widths: Array[Int], kinds: Array[InputKind]) {
+    names: Array[String], indices: Array[Array[Int]], widths: Array[Int],
+    kinds: Array[InputKind]) {
 
   /** The partition's rows as one named tensor per input; the caller closes them. */
   def tensors(rows: Array[Row]): Array[Tensor] = {
     val n = rows.length
     Array.tabulate(names.length) { i =>
-      val idx = indices(i)
+      val idx = indices(i)(0)
       kinds(i) match {
         case InputKind.Numeric =>
           Tensor.ofFlat(Array.tabulate(n)(r => InputLayout.toDouble(rows(r), idx)), n, 1)
@@ -294,6 +320,12 @@ private[spark] final case class InputLayout(
             if (rows(r).isNullAt(idx)) java.util.Arrays.fill(flat, r * w, (r + 1) * w, Double.NaN)
             else rows(r).getAs[Vector](idx).foreachActive((c, v) => flat(r * w + c) = v)
           }
+          Tensor.ofFlat(flat, n, w)
+        case InputKind.Columns =>
+          val cols = indices(i)
+          val w = cols.length
+          val flat = new Array[Double](n * w)
+          for (r <- 0 until n; c <- 0 until w) flat(r * w + c) = InputLayout.toDouble(rows(r), cols(c))
           Tensor.ofFlat(flat, n, w)
         case InputKind.Str =>
           // null stays null: a missing string, not "".
