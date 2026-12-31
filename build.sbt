@@ -1,9 +1,9 @@
-name := "omle-spark"
-
-// What Maven Central shows for the artifact. description defaults to name, and
-// sbt writes no <name> into the POM, so Central made one up ("Omle Spark").
+// moduleName is the artifact ID (omle-spark_2.13, omle-spark_2.12) and the
+// jar's name. name and description are the POM's <name> and <description>,
+// which Maven Central shows; moduleName would otherwise follow name.
+moduleName  := "omle-spark"
+name        := "OMLE Spark"
 description := "A Spark ML Transformer that scores OMLE (Open Machine Learning Exchange) models"
-pomExtra    := <name>OMLE Spark</name>
 
 // The omle-runtime release this transformer is built and tested against.
 // It needs 0.7.0 or later: format 0.7 (an older runtime refuses a newer format
