@@ -6,12 +6,13 @@ name        := "OMLE Spark"
 description := "A Spark ML Transformer that scores OMLE (Open Machine Learning Exchange) models"
 
 // The omle-runtime release this transformer is built and tested against.
-// It needs 0.7.0 or later: format 0.7 (an older runtime refuses a newer format
-// MINOR), null strings passed through as null, and an input's feature
-// names (InputSpec.featureNames), which bind a matrix input to the columns
-// they name.
+// It needs 0.8.0 or later: format 0.8's expressions as text, its string,
+// regular-expression and date functions, and DATE and TIMESTAMP inputs (an
+// older runtime refuses a newer format MINOR), null strings passed through as null, and an
+// input's feature names (InputSpec.featureNames), which bind a matrix input to
+// the columns they name.
 // -Domle.runtime.version=<v> builds against another, a local snapshot say.
-val omleRuntimeVersion = sys.props.getOrElse("omle.runtime.version", "0.7.0")
+val omleRuntimeVersion = sys.props.getOrElse("omle.runtime.version", "0.8.0")
 
 // A snapshot comes from the local Maven repository (`mvn install` in
 // omle-runtime/java); a release never consults it.
@@ -87,4 +88,6 @@ Test / javaOptions ++= Seq(
   "--add-opens=java.base/java.lang=ALL-UNNAMED",
   "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
   "--add-opens=java.base/java.util=ALL-UNNAMED",
+  // java.sql.Date and Timestamp rows: Spark reads the JVM's time zone through it
+  "--add-opens=java.base/sun.util.calendar=ALL-UNNAMED",
 )

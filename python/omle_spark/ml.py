@@ -30,6 +30,8 @@ Input columns are resolved from the model's declared input specs:
   *featuresCol* (standard Spark ML convention for pre-assembled feature vectors).
 * **Multiple inputs or scalar inputs**: reads each input by its spec name
   directly from the DataFrame — no ``VectorAssembler`` required.
+  A DATE or TIMESTAMP input reads a ``date`` or ``timestamp`` column.
+  Needs omle-runtime 0.8.0.
 
 Examples
 --------

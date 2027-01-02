@@ -1,0 +1,23 @@
+
+i
+0.8.0spark_model"2027-01-01T08:08:33Z*omle-convert20.7.1.dev0+g790fe3779.d20270101:
+spark4.0.5
+	omle.core0.5
+omle.functions0.3"
+t
+ÿÿÿÿÿÿÿÿÿ"
+d
+ÿÿÿÿÿÿÿÿÿ*
+o
+ÿÿÿÿÿÿÿÿÿ:¯
+s0_sqltrans_o	omle.coreDerive"
+
+t"
+
+d*
+o
+ÿÿÿÿÿÿÿÿÿ02Q
+expr‚Hyear(d) * 10000 + date_diff(to_date(t, 'UTC'), d) * 100 + hour(t, 'UTC')¢
+omle.source.frameworkspark¢/
+omle.source.stepSQLTransformer_b8f7d60a7a37¢?
+omle.source.class*org.apache.spark.ml.feature.SQLTransformer

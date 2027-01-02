@@ -25,7 +25,8 @@ import org.slf4j.LoggerFactory
  *    feature vectors).
  *  - Multiple inputs, or a single rank-1 (scalar) input: reads each input by
  *    its spec name directly from the DataFrame.  Individual columns may be
- *    scalar numerics (`DoubleType`, `LongType`, etc.), assembled `Vector`
+ *    scalar numerics (`DoubleType`, `LongType`, etc.; `DateType` and
+ *    `TimestampType` for a DATE or TIMESTAMP input), assembled `Vector`
  *    columns, strings, or -- for a STRING input of shape `[-1, -1]`, one row's
  *    tokens or basket items -- `ArrayType(StringType)`.
  *
@@ -156,8 +157,12 @@ class OMLEModel(override val uid: String) extends Transformer {
           case InputKind.StrSeq  => Tensor.ofStringRows(Array(Array.empty[String]))
         }
       }
+      // Per-row results: the dummy row may be one the model refuses (an empty
+      // string is no category of an encoder that raises row errors), and the
+      // outputs' widths and dtypes are all this needs.
       val outs =
-        try m.predictNamed(Array.tabulate(m.numInputs())(i => m.inputSpec(i).name()), tensors)
+        try m.predictNamedRows(Array.tabulate(m.numInputs())(i => m.inputSpec(i).name()), tensors)
+          .outputs()
         finally tensors.foreach(_.close())
       // A string output declared [-1, K] is a list (padded items) even when K
       // is 1 -- a rules model with one distinct consequent, or none. Only a
@@ -342,10 +347,22 @@ private[spark] final case class InputLayout(
 }
 
 private[spark] object InputLayout {
-  /** A numeric column value as Double; null is NaN, OMLE's missing value. */
+  /**
+   * A numeric column value as Double; null is NaN, OMLE's missing value. A
+   * DateType value is the days from 1970-01-01 and a TimestampType one the
+   * milliseconds from 1970-01-01T00:00:00Z (rounded down), as the format
+   * stores a DATE and a TIMESTAMP input: java.sql.Date and Timestamp, or
+   * LocalDate and Instant with spark.sql.datetime.java8API.enabled.
+   */
   def toDouble(row: Row, idx: Int): Double =
     if (row.isNullAt(idx)) Double.NaN
     else row.get(idx) match {
+      // Spark makes a java.sql.Date of a day at the JVM's local midnight;
+      // toLocalDate reads that day back.
+      case v: java.sql.Date => v.toLocalDate.toEpochDay.toDouble
+      case v: java.time.LocalDate => v.toEpochDay.toDouble
+      case v: java.sql.Timestamp => v.getTime.toDouble
+      case v: java.time.Instant => v.toEpochMilli.toDouble
       case v: Double  => v
       case v: Float   => v.toDouble
       case v: Int     => v.toDouble

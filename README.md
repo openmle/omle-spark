@@ -110,11 +110,11 @@ argmax. Selecting `probability` on a model without probabilities fails.
 
 `OMLEModel.formatVersion` reports the OMLE format version the runtime reads
 from `omle.proto`. The runtime reads models of its own minor version and older
-ones back to 0.6, the oldest whose field numbers the format keeps. A newer
-minor version loads with a warning unless its verification cases pass, and a
-minor version older than 0.6 or another major version is rejected, because its
-field numbers may differ. For example, a 0.7.x runtime accepts 0.7.1 and
-0.6.3, warns on 0.8.0, and rejects 0.5.0.
+ones back to 0.8, the oldest whose field numbers the format keeps (0.8 stores
+expressions as text). A newer minor version loads with a warning unless its
+verification cases pass, and a minor version older than 0.8 or another major
+version is rejected, because its field numbers may differ. For example, a 0.8.x runtime accepts 0.8.2,
+warns on 0.9.0, and rejects 0.7.0.
 
 The driver logs load warnings once when the model is loaded or first used.
 `getLoadWarnings` returns those messages.
@@ -157,8 +157,11 @@ A model with multiple or scalar inputs reads each one by its spec name straight
 from the DataFrame, so no `VectorAssembler` is needed. Each input's column may
 be a number, a `Vector`, a string, or, for a string input of shape `[-1, -1]`
 (one row's tokens or basket items, as an association-rules model reads), an
-`array<string>`. Numbers go in as float64; a null number is NaN, OMLE's missing
-value, and a null string or array is empty:
+`array<string>`. A DATE or TIMESTAMP input reads a `date` or `timestamp`
+column, as the days from 1970-01-01 and the milliseconds from the epoch
+(rounded down) the format stores; this needs omle-runtime 0.8.0. Numbers go in
+as float64; a null number (or date) is NaN, OMLE's missing value, and a null
+string or array is empty:
 
 ```python
 # Converted from Pipeline([VectorAssembler(["age", "income"]), RandomForestClassifier()])

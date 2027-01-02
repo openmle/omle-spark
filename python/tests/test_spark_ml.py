@@ -466,14 +466,14 @@ class TestFormatVersion:
             m = OMLEModel.loadFile(path)
         assert m.getLoadWarnings() == []
 
-    def test_older_minor_back_to_0_6_loads_without_warnings(self, spark, tmp_path):
+    def test_older_minor_back_to_0_8_loads_without_warnings(self, spark, tmp_path):
         import warnings as w
 
         from omle_spark import OMLEModel
         major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
         if major != 0:
             pytest.skip("pins the pre-1.0 floor")
-        for other_minor in range(6, minor):
+        for other_minor in range(8, minor):
             path = self._declaring(tmp_path, f"{major}.{other_minor}.3")
             with w.catch_warnings():
                 w.simplefilter("error")
@@ -489,7 +489,7 @@ class TestFormatVersion:
             model = OMLEModel.loadFile(path)
         assert any(version in w for w in model.getLoadWarnings())
 
-    def test_older_than_0_6_or_another_major_is_refused(self, spark, tmp_path):
+    def test_older_than_0_8_or_another_major_is_refused(self, spark, tmp_path):
         """It may number its fields differently: decoding it could put values
         in the wrong fields without an error."""
         from py4j.protocol import Py4JJavaError
@@ -498,7 +498,7 @@ class TestFormatVersion:
         major, minor, _ = (int(x) for x in OMLEModel.formatVersion().split("."))
         if major != 0:
             pytest.skip("pins the pre-1.0 floor")
-        for version in [*(f"{major}.{m}.0" for m in range(6)), f"{major + 1}.0.0"]:
+        for version in [*(f"{major}.{m}.0" for m in range(8)), f"{major + 1}.0.0"]:
             path = self._declaring(tmp_path, version)
             with pytest.raises(Py4JJavaError, match=re.escape(f"schema version {version}")) as exc:
                 OMLEModel.loadFile(path)
